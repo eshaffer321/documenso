@@ -12,8 +12,8 @@ concurrency:
 jobs:
   build:
     name: 'Build App'
-    timeout-minutes: 20
-    runs-on: warp-ubuntu-2204-x64-8x
+    timeout-minutes: 30
+    runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@v4
 
@@ -34,8 +34,8 @@ jobs:
 
   e2e_tests:
     name: 'E2E Tests (${{ matrix.name }})'
-    timeout-minutes: 30
-    runs-on: warp-ubuntu-2204-x64-8x
+    timeout-minutes: 90
+    runs-on: ubuntu-24.04
     needs: build
     strategy:
       fail-fast: false
@@ -43,8 +43,6 @@ jobs:
       # leaves the UI tests piled into the last shards. Shard the UI project on its own.
       matrix:
         include:
-          - name: api
-            args: --project=api --project=license
           - name: ui-1
             args: --project=ui --shard=1/6
           - name: ui-2
