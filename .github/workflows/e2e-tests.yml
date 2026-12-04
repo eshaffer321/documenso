@@ -92,9 +92,9 @@ jobs:
       - name: Seed the database
         run: npm run prisma:seed
 
-      - name: Install pw-lease v0.1.1
+      - name: Install pw-lease v0.1.2
         run: |
-          curl -fsSL "https://github.com/eshaffer321/pw-lease/releases/download/v0.1.1/pw-lease-linux-amd64" \
+          curl -fsSL "https://github.com/eshaffer321/pw-lease/releases/download/v0.1.2/pw-lease-linux-amd64" \
             -o /usr/local/bin/pw-lease
           chmod +x /usr/local/bin/pw-lease
 
@@ -129,7 +129,7 @@ jobs:
               npx start-server-and-test \
                 "npm run start -w @documenso/remix" \
                 http://localhost:3000 \
-                "pw-lease run --broker=${PW_LEASE_BROKER_URL} --run-id=documenso-${GITHUB_RUN_ID}-${GITHUB_RUN_ATTEMPT} --worker-id=ui-shard-${SHARD_INDEX} --auto-discover --shard-total=6 --max-batch-size=4 --lease-ttl=20m --allow-early-exit=true --project=ui --pw-cmd='npx playwright' --report-dir=pw-lease-reports"
+                "pw-lease run --broker=${PW_LEASE_BROKER_URL} --run-id=documenso-${GITHUB_RUN_ID}-${GITHUB_RUN_ATTEMPT} --worker-id=ui-shard-${SHARD_INDEX} --auto-discover --shard-total=6 --max-batch-size=8 --lease-ttl=20m --allow-early-exit=true --project=ui --pw-cmd='npx playwright' --report-dir=pw-lease-reports"
               ;;
             *)
               echo "Unknown BENCH_MODE: ${BENCH_MODE}"
