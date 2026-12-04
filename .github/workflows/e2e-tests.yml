@@ -1,19 +1,33 @@
 name: Playwright Tests
+run-name: "E2E Benchmark [${{ inputs.label || 'manual' }} / ${{ inputs.mode }}]"
+
 on:
-  push:
-    branches: ['main']
-  pull_request:
-    branches: ['main']
+  workflow_dispatch:
+    inputs:
+      mode:
+        description: 'Benchmark arm: native | split | run'
+        required: true
+        default: 'native'
+        type: choice
+        options:
+          - native
+          - split
+          - run
+      label:
+        description: 'Optional trial label (e.g. warmup, cycle-1)'
+        required: false
+        default: 'cycle-1'
+        type: string
 
 concurrency:
-  group: ci-${{ github.workflow }}-${{ github.ref }}
-  cancel-in-progress: true
+  group: bench-${{ github.workflow }}-${{ github.run_id }}
+  cancel-in-progress: false
 
 jobs:
   build:
     name: 'Build App'
-    timeout-minutes: 20
-    runs-on: warp-ubuntu-2204-x64-8x
+    timeout-minutes: 30
+    runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@v4
 
@@ -33,30 +47,14 @@ jobs:
           if-no-files-found: error
 
   e2e_tests:
-    name: 'E2E Tests (${{ matrix.name }})'
-    timeout-minutes: 30
-    runs-on: warp-ubuntu-2204-x64-8x
+    name: 'E2E Tests (${{ inputs.mode }} ui-${{ matrix.shard }})'
+    timeout-minutes: 90
+    runs-on: ubuntu-24.04
     needs: build
     strategy:
       fail-fast: false
-      # API tests run ~10x faster than UI tests, so Playwright's count-based sharding
-      # leaves the UI tests piled into the last shards. Shard the UI project on its own.
       matrix:
-        include:
-          - name: api
-            args: --project=api --project=license
-          - name: ui-1
-            args: --project=ui --shard=1/6
-          - name: ui-2
-            args: --project=ui --shard=2/6
-          - name: ui-3
-            args: --project=ui --shard=3/6
-          - name: ui-4
-            args: --project=ui --shard=4/6
-          - name: ui-5
-            args: --project=ui --shard=5/6
-          - name: ui-6
-            args: --project=ui --shard=6/6
+        shard: [1, 2, 3, 4, 5, 6]
     steps:
       - uses: actions/checkout@v4
 
@@ -68,7 +66,20 @@ jobs:
       - name: Start Services
         run: npm run dx:up
 
-      - uses: ./.github/actions/playwright-install
+      - name: Cache Playwright browsers
+        id: playwright-cache
+        uses: actions/cache@v4
+        with:
+          path: ~/.cache/ms-playwright
+          key: playwright-${{ runner.os }}-${{ hashFiles('packages/app-tests/package.json') }}
+
+      - name: Install Playwright Chromium & deps
+        run: |
+          if [ "${{ steps.playwright-cache.outputs.cache-hit }}" = "true" ]; then
+            npx playwright install-deps chromium
+          else
+            npx playwright install --with-deps chromium
+          fi
 
       - uses: actions/download-artifact@v4
         with:
@@ -81,28 +92,78 @@ jobs:
       - name: Seed the database
         run: npm run prisma:seed
 
+      - name: Install pw-lease v0.1.1
+        run: |
+          curl -fsSL "https://github.com/eshaffer321/pw-lease/releases/download/v0.1.1/pw-lease-linux-amd64" \
+            -o /usr/local/bin/pw-lease
+          chmod +x /usr/local/bin/pw-lease
+
       - name: Run Playwright tests
-        run: npm run test:e2e -w @documenso/app-tests
+        working-directory: packages/app-tests
         env:
-          E2E_PLAYWRIGHT_ARGS: ${{ matrix.args }}
-          # Needed since we use next start which will set the NODE_ENV to production
-          NEXT_PRIVATE_SIGNING_LOCAL_FILE_PATH: './example/cert.p12'
-          DANGEROUS_BYPASS_RATE_LIMITS: 'true'
+          NODE_OPTIONS: "--import tsx"
+          NODE_ENV: "test"
+          NEXT_PRIVATE_LOGGER_FILE_PATH: "./logs.json"
+          NEXT_PRIVATE_SIGNING_LOCAL_FILE_PATH: "./example/cert.p12"
+          DANGEROUS_BYPASS_RATE_LIMITS: "true"
+          PW_LEASE_TOKEN: ${{ secrets.PW_LEASE_TOKEN }}
+          PW_LEASE_BROKER_URL: ${{ vars.PW_LEASE_BROKER_URL }}
+          BENCH_MODE: ${{ inputs.mode }}
+          SHARD_INDEX: ${{ matrix.shard }}
+        run: |
+          set -euo pipefail
+          case "${BENCH_MODE}" in
+            native)
+              npx start-server-and-test \
+                "npm run start -w @documenso/remix" \
+                http://localhost:3000 \
+                "npx playwright test --project=ui --shard=${SHARD_INDEX}/6"
+              ;;
+            split)
+              npx start-server-and-test \
+                "npm run start -w @documenso/remix" \
+                http://localhost:3000 \
+                "pw-lease split --shard=${SHARD_INDEX}/6 --project=ui --broker=${PW_LEASE_BROKER_URL} --pw-cmd='npx playwright' --report-out=pw-lease-reports/split-shard-${SHARD_INDEX}.json --exec"
+              ;;
+            run)
+              npx start-server-and-test \
+                "npm run start -w @documenso/remix" \
+                http://localhost:3000 \
+                "pw-lease run --broker=${PW_LEASE_BROKER_URL} --run-id=documenso-${GITHUB_RUN_ID}-${GITHUB_RUN_ATTEMPT} --worker-id=ui-shard-${SHARD_INDEX} --auto-discover --shard-total=6 --max-batch-size=4 --lease-ttl=20m --allow-early-exit=true --project=ui --pw-cmd='npx playwright' --report-dir=pw-lease-reports"
+              ;;
+            *)
+              echo "Unknown BENCH_MODE: ${BENCH_MODE}"
+              exit 2
+              ;;
+          esac
 
       - uses: actions/upload-artifact@v4
         if: always()
         with:
-          name: test-results-${{ matrix.name }}
-          path: 'packages/app-tests/**/test-results/*'
+          name: results-${{ inputs.mode }}-ui-${{ matrix.shard }}
+          if-no-files-found: ignore
+          path: |
+            packages/app-tests/pw-lease-reports/
+            packages/app-tests/**/test-results/*
           retention-days: 7
 
-  # Single required check for branch protection; shard jobs come and go as the matrix changes.
   e2e_tests_result:
-    name: 'E2E Tests'
+    name: 'E2E Tests Result'
     if: always()
     needs: e2e_tests
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
     steps:
+      - name: Fetch broker run summary
+        if: inputs.mode == 'run'
+        env:
+          PW_LEASE_TOKEN: ${{ secrets.PW_LEASE_TOKEN }}
+          PW_LEASE_BROKER_URL: ${{ vars.PW_LEASE_BROKER_URL }}
+        run: |
+          curl -fsSL \
+            -H "Authorization: Bearer ${PW_LEASE_TOKEN}" \
+            "${PW_LEASE_BROKER_URL}/v1/runs/documenso-${GITHUB_RUN_ID}-${GITHUB_RUN_ATTEMPT}/summary" \
+            | jq .
+
       - name: Check shard results
         run: |
           if [ "${{ needs.e2e_tests.result }}" != "success" ]; then
