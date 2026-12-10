@@ -26,7 +26,8 @@ ENV_FILES.forEach((file) => {
 });
 
 const timingsFile = path.join(__dirname, 'timings.json');
-const shouldUseFlakinessReporter = Boolean(process.env.CI) || process.argv.some((arg) => arg.startsWith('--shard'));
+const shouldUseFlakinessReporter =
+  !process.env.DISABLE_FLAKINESS && (Boolean(process.env.CI) || process.argv.some((arg) => arg.startsWith('--shard')));
 
 const flakinessReporter: ReporterDescription = [
   '@flakiness/playwright',
